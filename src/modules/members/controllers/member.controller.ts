@@ -11,6 +11,16 @@ export class MemberController {
     this.memberService = new MemberService();
   }
 
+  // --- Public Landing Statistics Handler ---
+  getPublicStats = async (_req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const stats = await this.memberService.getPublicStats();
+      res.json(ApiResponse.success(stats, 'Public landing statistics retrieved successfully'));
+    } catch (error) {
+      next(error);
+    }
+  };
+
   // --- Dashboard Analytics Handler ---
   getDashboardStats = async (_req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {

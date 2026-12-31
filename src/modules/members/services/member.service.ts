@@ -48,6 +48,86 @@ export class MemberService {
     this.memberRepository = new MemberRepository();
   }
 
+  // --- Public Landing Page Statistics (Aggregate Counts Only) ---
+  async getPublicStats() {
+    const [
+      statusAgg,
+      typeAgg,
+      subMemberAgg,
+      totalCompanies,
+      verifiedSkills,
+      totalSpecializations,
+      allTypes,
+    ] = await Promise.all([
+      Member.aggregate<{ _id: string; count: number }>([
+        { $group: { _id: '$status', count: { $sum: 1 } } },
+      ]),
+      Member.aggregate<{ _id: Types.ObjectId | null; count: number }>([
+        { $group: { _id: '$membershipTypeId', count: { $sum: 1 } } },
+      ]),
+      SubMember.aggregate<{ _id: string; count: number }>([
+        { $group: { _id: '$type', count: { $sum: 1 } } },
+      ]),
+      CompanyInformation.countDocuments(),
+      MemberSkill.countDocuments({ verificationStatus: 'APPROVED' }),
+      Specialization.countDocuments({ isActive: { $ne: false } }),
+      MembershipType.find({ isActive: { $ne: false } }).select('_id title code').lean(),
+    ]);
+
+    let totalMembers = 0;
+    let activeMembers = 0;
+    for (const item of statusAgg) {
+      totalMembers += item.count;
+      if (item._id === 'ACTIVE') {
+        activeMembers = item.count;
+      }
+    }
+
+    const typeCountMap = new Map<string, number>();
+    for (const item of typeAgg) {
+      if (item._id) {
+        typeCountMap.set(String(item._id), item.count);
+      }
+    }
+
+    const membersByType = allTypes
+      .map((t: any) => ({
+        id: String(t._id),
+        title: t.title || 'سایر',
+        code: t.code || '',
+        count: typeCountMap.get(String(t._id)) || 0,
+      }))
+      .sort((a, b) => b.count - a.count);
+
+    let familiesCount = 0;
+    let employeesCount = 0;
+    for (const item of subMemberAgg) {
+      if (item._id === 'FAMILY') {
+        familiesCount = item.count;
+      } else if (item._id === 'EMPLOYEE') {
+        employeesCount = item.count;
+      }
+    }
+
+    const totalSubMembers = familiesCount + employeesCount;
+    const totalCoveredPeople = totalMembers + totalSubMembers;
+
+    return {
+      totalMembers,
+      activeMembers,
+      totalCompanies,
+      verifiedSkills,
+      totalSpecializations,
+      subMembers: {
+        total: totalSubMembers,
+        families: familiesCount,
+        employees: employeesCount,
+      },
+      totalCoveredPeople,
+      membersByType,
+    };
+  }
+
   // --- Dashboard Analytics ---
   async getDashboardStats() {
     const now = new Date();

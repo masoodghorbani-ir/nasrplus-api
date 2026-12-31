@@ -34,6 +34,9 @@ router.post(
   memberImportController.confirm
 );
 
+// --- Public Landing Statistics Route ---
+router.get('/public/stats', publicRoute(), memberController.getPublicStats);
+
 // --- Dashboard Analytics Route ---
 router.get('/dashboard/stats', accessControl('private', 'members:read'), memberController.getDashboardStats);
 

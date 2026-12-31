@@ -11,6 +11,7 @@ import {
   QualificationVerificationStatus,
 } from '../../lookup/interfaces/academic-qualification.interface';
 import { Member } from '../models/member.model';
+import { normalizeMemberCode } from '../utils/excel-parser.util';
 import { JwtUtil } from '../../../common/utils/jwt.util';
 import { ApiError } from '../../../common/utils/api-error';
 import { FilterQuery, Types } from 'mongoose';
@@ -86,7 +87,79 @@ export class MemberService {
     };
   }
 
+  private escapeRegex(value: string): string {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  private async assertUniqueMemberCode(memberCode: string, excludeMemberId?: string): Promise<void> {
+    const filter: FilterQuery<IMember> = {
+      memberCode: { $regex: new RegExp(`^${this.escapeRegex(memberCode)}$`, 'i') },
+    };
+    if (excludeMemberId) {
+      filter._id = { $ne: excludeMemberId };
+    }
+    const duplicate = await Member.findOne(filter).select('_id');
+    if (duplicate) {
+      throw ApiError.conflict('کد عضویت صنف وارد شده قبلاً برای عضو دیگری ثبت شده است');
+    }
+  }
+
+  private normalizeNationalCodeInput(value: unknown): string | undefined {
+    if (value === null || value === undefined) return undefined;
+    const cleaned = String(value)
+      .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 1776))
+      .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 1632))
+      .trim();
+    return cleaned || undefined;
+  }
+
+  private async assertUniqueNationalCodePerMembershipType(
+    nationalCode: string | undefined,
+    membershipTypeId: unknown,
+    excludeMemberId?: string
+  ): Promise<void> {
+    if (!nationalCode || !membershipTypeId) return;
+
+    const resolvedTypeId =
+      typeof membershipTypeId === 'object' && membershipTypeId !== null && '_id' in membershipTypeId
+        ? (membershipTypeId as { _id: Types.ObjectId | string })._id
+        : membershipTypeId;
+
+    if (!Types.ObjectId.isValid(String(resolvedTypeId))) return;
+
+    const filter: FilterQuery<IMember> = {
+      nationalCode,
+      membershipTypeId: new Types.ObjectId(String(resolvedTypeId)),
+    };
+    if (excludeMemberId) {
+      filter._id = { $ne: excludeMemberId };
+    }
+
+    const duplicate = await Member.findOne(filter).select('_id');
+    if (duplicate) {
+      throw ApiError.conflict('این کد ملی قبلاً برای همین نوع عضویت ثبت شده است');
+    }
+  }
+
   async createMember(data: Partial<IMember>): Promise<IMember> {
+    const normalizedCode = normalizeMemberCode(data.memberCode);
+    if (!normalizedCode) {
+      throw ApiError.badRequest('کد عضویت صنف الزامی است');
+    }
+    await this.assertUniqueMemberCode(normalizedCode);
+    data.memberCode = normalizedCode;
+
+    const normalizedNationalCode = this.normalizeNationalCodeInput(data.nationalCode);
+    if (normalizedNationalCode) {
+      await this.assertUniqueNationalCodePerMembershipType(
+        normalizedNationalCode,
+        data.membershipTypeId
+      );
+      data.nationalCode = normalizedNationalCode;
+    } else {
+      delete data.nationalCode;
+    }
+
     // Default portal password to nationalCode when not explicitly provided
     if (!data.password && data.nationalCode) {
       data.password = data.nationalCode;
@@ -94,11 +167,65 @@ export class MemberService {
     return await this.memberRepository.create(data);
   }
 
-  async updateMember(id: string, data: Partial<IMember>): Promise<IMember> {
+  async updateMember(
+    id: string,
+    data: Partial<IMember>,
+    options: { isSuperAdmin?: boolean } = {}
+  ): Promise<IMember> {
     // Password changes must go through the dedicated change-password route
-    const { password: _password, ...safeData } = data as Partial<IMember> & {
+    const { password: _password, memberCode, nationalCode, ...rest } = data as Partial<IMember> & {
       password?: string;
     };
+    const safeData: Partial<IMember> = { ...rest };
+
+    let existing: IMember | null = null;
+    const loadExisting = async (): Promise<IMember> => {
+      if (!existing) {
+        existing = await this.memberRepository.findById(id);
+        if (!existing) {
+          throw ApiError.notFound(`Member with ID '${id}' was not found`);
+        }
+      }
+      return existing;
+    };
+
+    if (memberCode !== undefined) {
+      const current = await loadExisting();
+      const normalizedCode = normalizeMemberCode(memberCode);
+      if (normalizedCode !== current.memberCode) {
+        // Only superadmin can modify memberCode
+        if (!options.isSuperAdmin) {
+          throw ApiError.forbidden('فقط سوپر ادمین مجاز به ویرایش کد عضویت صنف است');
+        }
+        if (!normalizedCode) {
+          throw ApiError.badRequest('کد عضویت صنف الزامی است');
+        }
+        await this.assertUniqueMemberCode(normalizedCode, id);
+        safeData.memberCode = normalizedCode;
+      }
+    }
+
+    if (nationalCode !== undefined || safeData.membershipTypeId !== undefined) {
+      const current = await loadExisting();
+      const normalizedNationalCode =
+        nationalCode !== undefined
+          ? this.normalizeNationalCodeInput(nationalCode)
+          : current.nationalCode;
+      const effectiveMembershipTypeId = safeData.membershipTypeId ?? current.membershipTypeId;
+
+      if (normalizedNationalCode) {
+        await this.assertUniqueNationalCodePerMembershipType(
+          normalizedNationalCode,
+          effectiveMembershipTypeId,
+          id
+        );
+      }
+
+      if (nationalCode !== undefined) {
+        safeData.nationalCode = normalizedNationalCode;
+      }
+    }
+
     const updated = await this.memberRepository.updateById(id, safeData);
     if (!updated) {
       throw ApiError.notFound(`Member with ID '${id}' was not found`);

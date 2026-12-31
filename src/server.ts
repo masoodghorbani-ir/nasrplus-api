@@ -2,11 +2,15 @@ import app from './app';
 import { envConfig } from './config/env.config';
 import { connectDatabase, disconnectDatabase } from './config/database';
 import { seedDatabase } from './database/seeds';
+import { Member } from './modules/members/models';
 
 const startServer = async (): Promise<void> => {
   try {
     // Connect to MongoDB database
     await connectDatabase();
+
+    // Sync Member indexes (e.g. migrate legacy unique nationalCode index to compound index)
+    await Member.syncIndexes();
 
     // Execute initial seed for default lookup tables
     await seedDatabase();

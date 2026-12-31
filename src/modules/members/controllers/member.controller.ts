@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { MemberService } from '../services/member.service';
 import { ApiResponse } from '../../../common/utils/api-response';
 import { ApiError } from '../../../common/utils/api-error';
+import { AdminType } from '../../admin/interfaces/admin.interface';
 
 export class MemberController {
   private memberService: MemberService;
@@ -66,7 +67,8 @@ export class MemberController {
   updateMember = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const id = req.params.id as string;
-      const updated = await this.memberService.updateMember(id, req.body);
+      const isSuperAdmin = req.admin?.type === AdminType.SUPERADMIN;
+      const updated = await this.memberService.updateMember(id, req.body, { isSuperAdmin });
       res.json(ApiResponse.success(updated, 'Member updated successfully'));
     } catch (error) {
       next(error);

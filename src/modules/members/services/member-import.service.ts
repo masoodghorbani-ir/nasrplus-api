@@ -71,7 +71,7 @@ export class MemberImportService {
     }
 
     // Resolve fixed reference IDs to ensure they are valid
-    await this.resolveFixedReferences(dto.fixedData);
+    const { typeId } = await this.resolveFixedReferences(dto.fixedData);
 
     let workbook: XLSX.WorkBook;
     try {
@@ -168,9 +168,12 @@ export class MemberImportService {
         } else if (seenNationalCodes.has(nationalCode)) {
           errors.push(`کد ملی '${nationalCode}' در همین فایل تکرار شده است`);
         } else {
-          const existingNational = await Member.exists({ nationalCode });
+          const existingNational = await Member.exists({
+            nationalCode,
+            membershipTypeId: typeId,
+          });
           if (existingNational) {
-            errors.push(`کد ملی '${nationalCode}' قبلاً در سامانه برای عضو دیگری ثبت شده است`);
+            errors.push(`کد ملی '${nationalCode}' قبلاً برای همین نوع عضویت در سامانه ثبت شده است`);
           }
         }
       }
@@ -367,14 +370,17 @@ export class MemberImportService {
           continue;
         }
 
-        const existingNational = await Member.exists({ nationalCode });
+        const existingNational = await Member.exists({
+          nationalCode,
+          membershipTypeId: typeId,
+        });
         if (existingNational) {
           failedRows.push({
             rowNumber: rowNum,
             memberCode,
             nationalCode,
             fullName,
-            reason: `کد ملی '${nationalCode}' قبلاً در سامانه برای عضو دیگری ثبت شده است`,
+            reason: `کد ملی '${nationalCode}' قبلاً برای همین نوع عضویت در سامانه ثبت شده است`,
           });
           continue;
         }

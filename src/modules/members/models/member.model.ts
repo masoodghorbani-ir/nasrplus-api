@@ -57,8 +57,6 @@ const memberSchema = new Schema<IMemberDocument>(
     nationalCode: {
       type: String,
       trim: true,
-      unique: true,
-      sparse: true,
       match: [/^[0-9]{10}$/, 'National code must be a 10-digit number'],
       index: true,
     },
@@ -223,7 +221,16 @@ memberSchema.methods.comparePassword = async function (
   return bcrypt.compare(candidatePassword, this.password);
 };
 
-// Compound indexes for query optimization
+// Compound indexes for query optimization and uniqueness
+memberSchema.index(
+  { nationalCode: 1, membershipTypeId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      nationalCode: { $type: 'string', $gt: '' },
+    },
+  }
+);
 memberSchema.index({ status: 1, membershipTypeId: 1 });
 memberSchema.index({ lastName: 1, firstName: 1 });
 

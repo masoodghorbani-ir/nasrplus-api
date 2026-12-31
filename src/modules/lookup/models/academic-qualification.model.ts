@@ -83,6 +83,11 @@ const academicQualificationSchema = new Schema<IAcademicQualification>(
       trim: true,
       default: '',
     },
+    certificateFile: {
+      type: String,
+      trim: true,
+      default: '',
+    },
     memberId: {
       type: Schema.Types.ObjectId,
       ref: 'Member',

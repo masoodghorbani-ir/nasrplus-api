@@ -6,6 +6,7 @@ import { ApiError } from '../utils/api-error';
 
 const tempDir = path.join(process.cwd(), 'uploads', 'temp');
 const memberPhotosDir = path.join(process.cwd(), 'uploads', 'members', 'photos');
+const subMemberPhotosDir = path.join(process.cwd(), 'uploads', 'members', 'sub-members');
 const memberCertificatesDir = path.join(process.cwd(), 'uploads', 'members', 'certificates');
 
 // Ensure upload directories exist
@@ -14,6 +15,9 @@ if (!fs.existsSync(tempDir)) {
 }
 if (!fs.existsSync(memberPhotosDir)) {
   fs.mkdirSync(memberPhotosDir, { recursive: true });
+}
+if (!fs.existsSync(subMemberPhotosDir)) {
+  fs.mkdirSync(subMemberPhotosDir, { recursive: true });
 }
 if (!fs.existsSync(memberCertificatesDir)) {
   fs.mkdirSync(memberCertificatesDir, { recursive: true });
@@ -108,6 +112,38 @@ export const memberCertificateUpload = multer({
       cb(null, true);
     } else {
       cb(ApiError.badRequest('Invalid file format. Only PDF and images (JPEG, PNG, WebP) are allowed for certificates'));
+    }
+  },
+});
+
+// Multer disk storage for sub-member personal photos
+const subMemberPhotoStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => {
+    cb(null, subMemberPhotosDir);
+  },
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    const memberId = (req.params?.id as string) || 'member';
+    const uniqueSuffix = `${Date.now()}-${randomUUID().slice(0, 8)}`;
+    cb(null, `sub-${memberId}-${uniqueSuffix}${ext}`);
+  },
+});
+
+// Sub-member photo upload configuration (Images up to 5MB)
+export const subMemberPhotoUpload = multer({
+  storage: subMemberPhotoStorage,
+  limits: {
+    fileSize: 5 * 1024 * 1024, // 5MB max photo size
+  },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    const allowedExtensions = ['.jpg', '.jpeg', '.png', '.webp'];
+    const allowedMimeTypes = ['image/jpeg', 'image/png', 'image/webp'];
+
+    if (allowedExtensions.includes(ext) && allowedMimeTypes.includes(file.mimetype)) {
+      cb(null, true);
+    } else {
+      cb(ApiError.badRequest('فرمت تصویر نامعتبر است. فقط فرمت‌های JPEG، PNG و WebP مجاز هستند'));
     }
   },
 });

@@ -5,12 +5,27 @@ import { IMember } from '../interfaces/member.interface';
 import { IMemberAddress } from '../interfaces/member-address.interface';
 import { IMemberTelephone } from '../interfaces/member-telephone.interface';
 import { IMemberSkill, SkillVerificationStatus } from '../interfaces/member-skill.interface';
+import { ISubMember, SubMemberType } from '../interfaces/sub-member.interface';
+import { SubMember } from '../models/sub-member.model';
+import {
+  canMemberRegisterEmployees,
+  generateSubMemberCode,
+  getAllowedSubMemberTypes,
+  normalizeDigits,
+  normalizeSubMemberNationalCode,
+  parseSubMemberCode,
+} from '../utils/sub-member-code.util';
 import { Specialization } from '../../lookup/models/specialization.model';
+import { MembershipType } from '../../lookup/models/membership-type.model';
+import { Rank } from '../../lookup/models/rank.model';
+import { AcademicQualification } from '../../lookup/models/academic-qualification.model';
+import { CompanyInformation } from '../../company/models/company-information.model';
 import {
   IAcademicQualification,
   QualificationVerificationStatus,
 } from '../../lookup/interfaces/academic-qualification.interface';
 import { Member } from '../models/member.model';
+import { MemberSkill } from '../models/member-skill.model';
 import { normalizeMemberCode } from '../utils/excel-parser.util';
 import { JwtUtil } from '../../../common/utils/jwt.util';
 import { ApiError } from '../../../common/utils/api-error';
@@ -31,6 +46,223 @@ export class MemberService {
 
   constructor() {
     this.memberRepository = new MemberRepository();
+  }
+
+  // --- Dashboard Analytics ---
+  async getDashboardStats() {
+    const now = new Date();
+    const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+    const sixtyDaysAgo = new Date(now.getTime() - 60 * 24 * 60 * 60 * 1000);
+    const thirtyDaysAhead = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+
+    // Start of month 5 months ago (covers 6 calendar months including current)
+    const sixMonthsStart = new Date(now.getFullYear(), now.getMonth() - 5, 1, 0, 0, 0, 0);
+
+    const calcGrowthPercent = (current: number, previous: number): number | null => {
+      if (previous === 0) {
+        return current > 0 ? 100 : null;
+      }
+      return Math.round(((current - previous) / previous) * 100);
+    };
+
+    const [
+      statusAgg,
+      specAgg,
+      typeAgg,
+      rankAgg,
+      monthlyAgg,
+      newMembersLast30,
+      prevMembers30,
+      expiringSoonCount,
+      totalCompanies,
+      newCompaniesLast30,
+      prevCompanies30,
+      skillsAgg,
+      qualificationsAgg,
+      allSpecs,
+      allTypes,
+      allRanks,
+      recentMembers,
+      expiringMembers,
+    ] = await Promise.all([
+      Member.aggregate<{ _id: string; count: number }>([
+        { $group: { _id: '$status', count: { $sum: 1 } } },
+      ]),
+      Member.aggregate<{ _id: Types.ObjectId | null; count: number }>([
+        { $match: { specializationId: { $ne: null } } },
+        { $group: { _id: '$specializationId', count: { $sum: 1 } } },
+        { $sort: { count: -1 } },
+        { $limit: 8 },
+      ]),
+      Member.aggregate<{ _id: Types.ObjectId | null; count: number }>([
+        { $group: { _id: '$membershipTypeId', count: { $sum: 1 } } },
+        { $sort: { count: -1 } },
+      ]),
+      Member.aggregate<{ _id: Types.ObjectId | null; count: number }>([
+        { $match: { rankId: { $ne: null } } },
+        { $group: { _id: '$rankId', count: { $sum: 1 } } },
+      ]),
+      Member.aggregate<{ _id: { year: number; month: number }; count: number }>([
+        { $match: { createdAt: { $gte: sixMonthsStart } } },
+        {
+          $group: {
+            _id: {
+              year: { $year: '$createdAt' },
+              month: { $month: '$createdAt' },
+            },
+            count: { $sum: 1 },
+          },
+        },
+        { $sort: { '_id.year': 1, '_id.month': 1 } },
+      ]),
+      Member.countDocuments({ createdAt: { $gte: thirtyDaysAgo } }),
+      Member.countDocuments({ createdAt: { $gte: sixtyDaysAgo, $lt: thirtyDaysAgo } }),
+      Member.countDocuments({
+        status: 'ACTIVE',
+        expiryDate: { $gte: now, $lte: thirtyDaysAhead },
+      }),
+      CompanyInformation.countDocuments(),
+      CompanyInformation.countDocuments({ createdAt: { $gte: thirtyDaysAgo } }),
+      CompanyInformation.countDocuments({ createdAt: { $gte: sixtyDaysAgo, $lt: thirtyDaysAgo } }),
+      MemberSkill.aggregate<{ _id: string; count: number }>([
+        { $group: { _id: '$verificationStatus', count: { $sum: 1 } } },
+      ]),
+      AcademicQualification.aggregate<{ _id: string; count: number }>([
+        { $match: { memberId: { $ne: null } } },
+        { $group: { _id: '$verificationStatus', count: { $sum: 1 } } },
+      ]),
+      Specialization.find().select('_id title').lean(),
+      MembershipType.find().select('_id title').lean(),
+      Rank.find().select('_id title level').sort({ level: 1, title: 1 }).lean(),
+      Member.find()
+        .populate('membershipTypeId', 'title')
+        .populate('specializationId', 'title')
+        .populate('rankId', 'title level')
+        .sort({ createdAt: -1 })
+        .limit(6)
+        .lean(),
+      Member.find({
+        status: 'ACTIVE',
+        expiryDate: { $gte: now, $lte: thirtyDaysAhead },
+      })
+        .select('memberCode firstName lastName expiryDate membershipTypeId')
+        .populate('membershipTypeId', 'title')
+        .sort({ expiryDate: 1 })
+        .limit(5)
+        .lean(),
+    ]);
+
+    const statusMap = new Map<string, number>();
+    for (const item of statusAgg) {
+      statusMap.set(item._id || 'PENDING', item.count);
+    }
+
+    const activeMembers = statusMap.get('ACTIVE') || 0;
+    const pendingMembers = statusMap.get('PENDING') || 0;
+    const suspendedMembers = statusMap.get('SUSPENDED') || 0;
+    const expiredMembers = statusMap.get('EXPIRED') || 0;
+    const rejectedMembers = statusMap.get('REJECTED') || 0;
+    const totalMembers =
+      activeMembers + pendingMembers + suspendedMembers + expiredMembers + rejectedMembers;
+
+    const toVerificationCounts = (agg: Array<{ _id: string; count: number }>) => {
+      const map = new Map<string, number>();
+      for (const row of agg) {
+        map.set(row._id || 'PENDING', row.count);
+      }
+      const pending = map.get('PENDING') || 0;
+      const approved = map.get('APPROVED') || 0;
+      const rejected = map.get('REJECTED') || 0;
+      return {
+        total: pending + approved + rejected,
+        pending,
+        approved,
+        rejected,
+      };
+    };
+
+    const skillsVerification = toVerificationCounts(skillsAgg);
+    const qualificationsVerification = toVerificationCounts(qualificationsAgg);
+
+    const specTitleMap = new Map(allSpecs.map((s) => [String(s._id), s.title]));
+    const bySpecialization = specAgg
+      .filter((row) => row._id && specTitleMap.has(String(row._id)))
+      .map((row) => ({
+        id: String(row._id),
+        title: specTitleMap.get(String(row._id)) || 'نامشخص',
+        count: row.count,
+      }));
+
+    const typeTitleMap = new Map(allTypes.map((t) => [String(t._id), t.title]));
+    const byMembershipType = typeAgg
+      .filter((row) => row._id && typeTitleMap.has(String(row._id)))
+      .map((row) => ({
+        id: String(row._id),
+        title: typeTitleMap.get(String(row._id)) || 'نامشخص',
+        count: row.count,
+      }));
+
+    const rankCountMap = new Map(rankAgg.map((row) => [String(row._id), row.count]));
+    const byRank = allRanks
+      .map((r) => ({
+        id: String(r._id),
+        title: r.title,
+        level: r.level ?? null,
+        count: rankCountMap.get(String(r._id)) || 0,
+      }))
+      .filter((r) => r.count > 0);
+
+    // Build contiguous 6-month series
+    const monthlyMap = new Map(
+      monthlyAgg.map((row) => [`${row._id.year}-${row._id.month}`, row.count])
+    );
+    const monthlyRegistrations: Array<{ year: number; month: number; count: number }> = [];
+    for (let i = 5; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const year = d.getFullYear();
+      const month = d.getMonth() + 1;
+      monthlyRegistrations.push({
+        year,
+        month,
+        count: monthlyMap.get(`${year}-${month}`) || 0,
+      });
+    }
+
+    const byStatus = (['ACTIVE', 'PENDING', 'SUSPENDED', 'EXPIRED', 'REJECTED'] as const).map(
+      (status) => ({
+        status,
+        count: statusMap.get(status) || 0,
+      })
+    );
+
+    return {
+      summary: {
+        totalMembers,
+        activeMembers,
+        pendingMembers,
+        suspendedMembers,
+        expiredMembers,
+        rejectedMembers,
+        expiringSoonMembers: expiringSoonCount,
+        newMembersLast30Days: newMembersLast30,
+        membersGrowthPercent: calcGrowthPercent(newMembersLast30, prevMembers30),
+        totalCompanies,
+        newCompaniesLast30Days: newCompaniesLast30,
+        companiesGrowthPercent: calcGrowthPercent(newCompaniesLast30, prevCompanies30),
+      },
+      verifications: {
+        skills: skillsVerification,
+        qualifications: qualificationsVerification,
+        totalPendingReviews: skillsVerification.pending + qualificationsVerification.pending,
+      },
+      bySpecialization,
+      byMembershipType,
+      byRank,
+      byStatus,
+      monthlyRegistrations,
+      recentMembers,
+      expiringMembers,
+    };
   }
 
   // --- Member Profile Methods ---
@@ -230,6 +462,12 @@ export class MemberService {
     if (!updated) {
       throw ApiError.notFound(`Member with ID '${id}' was not found`);
     }
+
+    // Keep all sub-member membership codes synchronized if parent's memberCode changed
+    if (safeData.memberCode) {
+      await this.memberRepository.syncSubMemberCodesForParent(id, updated.memberCode);
+    }
+
     return updated;
   }
 
@@ -377,19 +615,54 @@ export class MemberService {
     return await this.memberRepository.findQualificationsByMemberId(memberId);
   }
 
+  private parseOptionalNumber(value: unknown): number | undefined {
+    if (value === undefined || value === null || value === '') return undefined;
+    const num = Number(value);
+    return isNaN(num) ? undefined : num;
+  }
+
+  private removeLocalFileIfExists(fileUrl?: string): void {
+    if (!fileUrl) return;
+    const uploadsIdx = fileUrl.indexOf('/uploads/');
+    const relativePath =
+      uploadsIdx !== -1
+        ? fileUrl.slice(uploadsIdx + 1)
+        : fileUrl.startsWith('uploads/')
+        ? fileUrl
+        : null;
+    if (!relativePath) return;
+
+    const diskPath = path.join(process.cwd(), relativePath);
+    if (fs.existsSync(diskPath)) {
+      try {
+        fs.unlinkSync(diskPath);
+      } catch {
+        // Ignore file deletion error
+      }
+    }
+  }
+
   async addMemberAcademicQualification(
     memberId: string,
-    data: Partial<IAcademicQualification>,
+    data: Partial<IAcademicQualification> & { removeCertificate?: string | boolean },
+    file?: Express.Multer.File,
     adminId?: string
   ): Promise<IAcademicQualification> {
     const member = await this.getMemberById(memberId);
-    const created = await this.memberRepository.createQualification(
-      {
-        ...data,
-        memberId: new Types.ObjectId(memberId),
-      },
-      adminId
-    );
+
+    const payload: Partial<IAcademicQualification> = {
+      ...data,
+      startYear: this.parseOptionalNumber(data.startYear),
+      graduationYear: this.parseOptionalNumber(data.graduationYear),
+      gpa: this.parseOptionalNumber(data.gpa),
+      memberId: new Types.ObjectId(memberId),
+    };
+
+    if (file) {
+      payload.certificateFile = `/uploads/members/certificates/${file.filename}`;
+    }
+
+    const created = await this.memberRepository.createQualification(payload, adminId);
 
     // If member has no latestAcademicQualifications set, link this one
     if (!member.latestAcademicQualifications) {
@@ -404,14 +677,45 @@ export class MemberService {
   async updateMemberAcademicQualification(
     memberId: string,
     qualificationId: string,
-    data: Partial<IAcademicQualification>,
+    data: Partial<IAcademicQualification> & { removeCertificate?: string | boolean },
+    file?: Express.Multer.File,
     adminId?: string
   ): Promise<IAcademicQualification> {
     await this.getMemberById(memberId);
+
+    const existing = await this.memberRepository.findQualificationById(qualificationId, memberId);
+    if (!existing) {
+      throw ApiError.notFound(
+        `Academic qualification with ID '${qualificationId}' not found for member '${memberId}'`
+      );
+    }
+
+    const { removeCertificate, ...rest } = data;
+    const payload: Partial<IAcademicQualification> = { ...rest };
+
+    if ('startYear' in rest) {
+      payload.startYear = this.parseOptionalNumber(rest.startYear);
+    }
+    if ('graduationYear' in rest) {
+      payload.graduationYear = this.parseOptionalNumber(rest.graduationYear);
+    }
+    if ('gpa' in rest) {
+      payload.gpa = this.parseOptionalNumber(rest.gpa);
+    }
+
+    const shouldRemoveCert = removeCertificate === true || removeCertificate === 'true';
+    if (file) {
+      this.removeLocalFileIfExists(existing.certificateFile);
+      payload.certificateFile = `/uploads/members/certificates/${file.filename}`;
+    } else if (shouldRemoveCert) {
+      this.removeLocalFileIfExists(existing.certificateFile);
+      payload.certificateFile = '';
+    }
+
     const updated = await this.memberRepository.updateQualification(
       qualificationId,
       memberId,
-      data,
+      payload,
       adminId
     );
     if (!updated) {
@@ -433,6 +737,7 @@ export class MemberService {
         `Academic qualification with ID '${qualificationId}' not found for member '${memberId}'`
       );
     }
+    this.removeLocalFileIfExists(deleted.certificateFile);
     return deleted;
   }
 
@@ -1016,5 +1321,452 @@ export class MemberService {
 
     member.password = cleanNew;
     await member.save();
+  }
+
+  // =========================================================================
+  // Member Sub-Members (Employees & Family) Methods
+  // =========================================================================
+
+  private removeLocalSubMemberFile(filePath?: string): void {
+    if (filePath && filePath.startsWith('/uploads/')) {
+      const diskPath = path.join(process.cwd(), filePath.replace(/^\//, ''));
+      if (fs.existsSync(diskPath)) {
+        try {
+          fs.unlinkSync(diskPath);
+        } catch {
+          // Ignore file removal error
+        }
+      }
+    }
+  }
+
+  private removeUploadedTempFile(file?: Express.Multer.File): void {
+    if (file?.path && fs.existsSync(file.path)) {
+      try {
+        fs.unlinkSync(file.path);
+      } catch {
+        // Ignore file removal error
+      }
+    }
+  }
+
+  async getMemberSubMembers(
+    memberId: string,
+    type?: string
+  ): Promise<{
+    items: ISubMember[];
+    allowedTypes: SubMemberType[];
+    canAddEmployees: boolean;
+  }> {
+    const member = await this.getMemberById(memberId);
+    const allowedTypes = getAllowedSubMemberTypes(member.membershipTypeId);
+    const canAddEmployees = canMemberRegisterEmployees(member.membershipTypeId);
+
+    const normalizedType =
+      type && (type === 'FAMILY' || type === 'EMPLOYEE')
+        ? (type as SubMemberType)
+        : undefined;
+
+    const items = await this.memberRepository.findSubMembersByMemberId(
+      memberId,
+      normalizedType
+    );
+
+    return { items, allowedTypes, canAddEmployees };
+  }
+
+  async getMemberSubMemberById(
+    memberId: string,
+    subMemberId: string
+  ): Promise<ISubMember> {
+    await this.getMemberById(memberId);
+    const subMember = await this.memberRepository.findSubMemberById(subMemberId, memberId);
+    if (!subMember) {
+      throw ApiError.notFound('عضو زیرمجموعه مورد نظر یافت نشد');
+    }
+    return subMember;
+  }
+
+  async addMemberSubMember(
+    memberId: string,
+    data: Partial<ISubMember> & { birthDate?: string | Date | null },
+    file?: Express.Multer.File
+  ): Promise<ISubMember> {
+    try {
+      const member = await this.getMemberById(memberId);
+
+      // 1. Validate sub-member type & parent eligibility
+      const type = String(data.type || 'FAMILY').trim().toUpperCase() as SubMemberType;
+      if (type !== 'FAMILY' && type !== 'EMPLOYEE') {
+        throw ApiError.badRequest('نوع زیرمجموعه نامعتبر است. فقط خانواده یا کارکنان مجاز است');
+      }
+
+      if (type === 'EMPLOYEE' && !canMemberRegisterEmployees(member.membershipTypeId)) {
+        throw ApiError.forbidden(
+          'فقط اعضای با نوع عضویت «شرکت» یا «فروشگاه» مجاز به ثبت زیرمجموعه از نوع کارکنان هستند'
+        );
+      }
+
+      // 2. Validate required identity fields
+      const firstName = String(data.firstName || '').trim();
+      const lastName = String(data.lastName || '').trim();
+      if (!firstName) {
+        throw ApiError.badRequest('نام عضو زیرمجموعه الزامی است');
+      }
+      if (!lastName) {
+        throw ApiError.badRequest('نام خانوادگی عضو زیرمجموعه الزامی است');
+      }
+
+      const nationalCode = normalizeSubMemberNationalCode(data.nationalCode);
+      if (!nationalCode) {
+        throw ApiError.badRequest('کد ملی باید دقیقاً ۱۰ رقم عددی باشد');
+      }
+
+      // 3. Check duplicate nationalCode for this parent member
+      const existingDuplicate = await SubMember.findOne({
+        memberId: new Types.ObjectId(memberId),
+        nationalCode,
+      }).select('_id');
+
+      if (existingDuplicate) {
+        throw ApiError.conflict('این کد ملی قبلاً به عنوان زیرمجموعه این عضو ثبت شده است');
+      }
+
+      // 4. Generate deterministic reversible sub-member code
+      const subMemberCode = generateSubMemberCode(member.memberCode, nationalCode);
+
+      // Check global uniqueness of subMemberCode just in case
+      const existingCode = await SubMember.findOne({ subMemberCode }).select('_id');
+      if (existingCode) {
+        throw ApiError.conflict('کد عضویت تولید شده برای این زیرمجموعه تکراری است');
+      }
+
+      // 5. Optional fields
+      const fatherName = data.fatherName ? String(data.fatherName).trim() : '';
+      let birthDate: Date | null = null;
+      if (data.birthDate && String(data.birthDate).trim() !== '') {
+        const parsedDate = new Date(data.birthDate);
+        if (isNaN(parsedDate.getTime())) {
+          throw ApiError.badRequest('فرمت تاریخ تولد نامعتبر است');
+        }
+        birthDate = parsedDate;
+      }
+
+      const profileImage = file ? `/uploads/members/sub-members/${file.filename}` : '';
+
+      return await this.memberRepository.createSubMember({
+        memberId: new Types.ObjectId(memberId) as any,
+        type,
+        subMemberCode,
+        firstName,
+        lastName,
+        fatherName,
+        nationalCode,
+        birthDate,
+        profileImage,
+      });
+    } catch (error) {
+      this.removeUploadedTempFile(file);
+      throw error;
+    }
+  }
+
+  async updateMemberSubMember(
+    memberId: string,
+    subMemberId: string,
+    data: Partial<ISubMember> & { birthDate?: string | Date | null; removePhoto?: boolean | string },
+    file?: Express.Multer.File
+  ): Promise<ISubMember> {
+    try {
+      const member = await this.getMemberById(memberId);
+      const existing = await this.memberRepository.findSubMemberById(subMemberId, memberId);
+      if (!existing) {
+        throw ApiError.notFound('عضو زیرمجموعه مورد نظر یافت نشد');
+      }
+
+      const updatePayload: Partial<ISubMember> = {};
+
+      // Type validation & eligibility
+      if (data.type !== undefined) {
+        const nextType = String(data.type).trim().toUpperCase() as SubMemberType;
+        if (nextType !== 'FAMILY' && nextType !== 'EMPLOYEE') {
+          throw ApiError.badRequest('نوع زیرمجموعه نامعتبر است. فقط خانواده یا کارکنان مجاز است');
+        }
+        if (nextType === 'EMPLOYEE' && !canMemberRegisterEmployees(member.membershipTypeId)) {
+          throw ApiError.forbidden(
+            'فقط اعضای با نوع عضویت «شرکت» یا «فروشگاه» مجاز به ثبت زیرمجموعه از نوع کارکنان هستند'
+          );
+        }
+        updatePayload.type = nextType;
+      }
+
+      if (data.firstName !== undefined) {
+        const firstName = String(data.firstName).trim();
+        if (!firstName) {
+          throw ApiError.badRequest('نام عضو زیرمجموعه الزامی است');
+        }
+        updatePayload.firstName = firstName;
+      }
+
+      if (data.lastName !== undefined) {
+        const lastName = String(data.lastName).trim();
+        if (!lastName) {
+          throw ApiError.badRequest('نام خانوادگی عضو زیرمجموعه الزامی است');
+        }
+        updatePayload.lastName = lastName;
+      }
+
+      if (data.fatherName !== undefined) {
+        updatePayload.fatherName = String(data.fatherName || '').trim();
+      }
+
+      if (data.nationalCode !== undefined) {
+        const normalizedNationalCode = normalizeSubMemberNationalCode(data.nationalCode);
+        if (!normalizedNationalCode) {
+          throw ApiError.badRequest('کد ملی باید دقیقاً ۱۰ رقم عددی باشد');
+        }
+
+        if (normalizedNationalCode !== existing.nationalCode) {
+          const duplicate = await SubMember.findOne({
+            memberId: new Types.ObjectId(memberId),
+            nationalCode: normalizedNationalCode,
+            _id: { $ne: new Types.ObjectId(subMemberId) },
+          }).select('_id');
+
+          if (duplicate) {
+            throw ApiError.conflict('این کد ملی قبلاً به عنوان زیرمجموعه این عضو ثبت شده است');
+          }
+
+          updatePayload.nationalCode = normalizedNationalCode;
+          updatePayload.subMemberCode = generateSubMemberCode(
+            member.memberCode,
+            normalizedNationalCode
+          );
+        }
+      }
+
+      if (data.birthDate !== undefined) {
+        if (!data.birthDate || String(data.birthDate).trim() === '') {
+          updatePayload.birthDate = null;
+        } else {
+          const parsedDate = new Date(data.birthDate);
+          if (isNaN(parsedDate.getTime())) {
+            throw ApiError.badRequest('فرمت تاریخ تولد نامعتبر است');
+          }
+          updatePayload.birthDate = parsedDate;
+        }
+      }
+
+      const shouldRemovePhoto = data.removePhoto === true || data.removePhoto === 'true';
+
+      if (file) {
+        this.removeLocalSubMemberFile(existing.profileImage);
+        updatePayload.profileImage = `/uploads/members/sub-members/${file.filename}`;
+      } else if (shouldRemovePhoto) {
+        this.removeLocalSubMemberFile(existing.profileImage);
+        updatePayload.profileImage = '';
+      }
+
+      const updated = await this.memberRepository.updateSubMember(
+        subMemberId,
+        memberId,
+        updatePayload
+      );
+      if (!updated) {
+        throw ApiError.notFound('عضو زیرمجموعه مورد نظر یافت نشد');
+      }
+      return updated;
+    } catch (error) {
+      this.removeUploadedTempFile(file);
+      throw error;
+    }
+  }
+
+  async deleteMemberSubMember(
+    memberId: string,
+    subMemberId: string
+  ): Promise<ISubMember> {
+    await this.getMemberById(memberId);
+    const deleted = await this.memberRepository.deleteSubMember(subMemberId, memberId);
+    if (!deleted) {
+      throw ApiError.notFound('عضو زیرمجموعه مورد نظر یافت نشد');
+    }
+    return deleted;
+  }
+
+  async uploadSubMemberPhoto(
+    memberId: string,
+    subMemberId: string,
+    file: Express.Multer.File
+  ): Promise<ISubMember> {
+    try {
+      await this.getMemberById(memberId);
+      const existing = await this.memberRepository.findSubMemberById(subMemberId, memberId);
+      if (!existing) {
+        throw ApiError.notFound('عضو زیرمجموعه مورد نظر یافت نشد');
+      }
+
+      this.removeLocalSubMemberFile(existing.profileImage);
+      const relativePath = `/uploads/members/sub-members/${file.filename}`;
+      const updated = await this.memberRepository.updateSubMember(subMemberId, memberId, {
+        profileImage: relativePath,
+      });
+      if (!updated) {
+        throw ApiError.notFound('عضو زیرمجموعه مورد نظر یافت نشد');
+      }
+      return updated;
+    } catch (error) {
+      this.removeUploadedTempFile(file);
+      throw error;
+    }
+  }
+
+  async deleteSubMemberPhoto(
+    memberId: string,
+    subMemberId: string
+  ): Promise<ISubMember> {
+    await this.getMemberById(memberId);
+    const existing = await this.memberRepository.findSubMemberById(subMemberId, memberId);
+    if (!existing) {
+      throw ApiError.notFound('عضو زیرمجموعه مورد نظر یافت نشد');
+    }
+
+    this.removeLocalSubMemberFile(existing.profileImage);
+    const updated = await this.memberRepository.updateSubMember(subMemberId, memberId, {
+      profileImage: '',
+    });
+    if (!updated) {
+      throw ApiError.notFound('عضو زیرمجموعه مورد نظر یافت نشد');
+    }
+    return updated;
+  }
+
+  // --- Global Admin Sub-Member Listing & Code Lookup ---
+  async getAllSubMembers(options: {
+    page?: number;
+    limit?: number;
+    search?: string;
+    type?: string;
+    memberId?: string;
+  }) {
+    const page = Math.max(1, options.page || 1);
+    const limit = Math.min(100, Math.max(1, options.limit || 20));
+    const skip = (page - 1) * limit;
+
+    const filter: FilterQuery<ISubMember> = {};
+
+    if (options.type && (options.type === 'FAMILY' || options.type === 'EMPLOYEE')) {
+      filter.type = options.type;
+    }
+
+    if (options.memberId && Types.ObjectId.isValid(options.memberId)) {
+      filter.memberId = new Types.ObjectId(options.memberId);
+    }
+
+    if (options.search && options.search.trim()) {
+      const normalizedSearch = normalizeDigits(options.search);
+      const escaped = normalizedSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const regex = new RegExp(escaped, 'i');
+
+      // Also find matching parent members so admin can search by parent memberCode or name
+      const matchingParents = await Member.find({
+        $or: [
+          { memberCode: regex },
+          { firstName: regex },
+          { lastName: regex },
+          { nationalCode: regex },
+        ],
+      })
+        .select('_id')
+        .limit(100)
+        .lean();
+
+      const parentIds = matchingParents.map((m) => m._id);
+
+      const orConditions: FilterQuery<ISubMember>[] = [
+        { firstName: regex },
+        { lastName: regex },
+        { fatherName: regex },
+        { nationalCode: regex },
+        { subMemberCode: regex },
+      ];
+
+      if (parentIds.length > 0) {
+        orConditions.push({ memberId: { $in: parentIds } });
+      }
+
+      filter.$or = orConditions;
+    }
+
+    const [items, total] = await Promise.all([
+      this.memberRepository.findAllSubMembers(filter, skip, limit),
+      this.memberRepository.countSubMembers(filter),
+    ]);
+
+    return {
+      items,
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit),
+    };
+  }
+
+  /**
+   * Resolve a sub-member membership code to identify both the sub-member
+   * and the parent member they belong to.
+   */
+  async lookupSubMemberByCode(
+    rawCode: string,
+    rawNationalCode?: string
+  ): Promise<{
+    subMember: Record<string, any>;
+    parentMember: Record<string, any>;
+    parsed: { parentMemberCode: string; nationalCode: string } | null;
+  }> {
+    const cleanCode = normalizeDigits(rawCode).replace(/\s+/g, '');
+    if (!cleanCode) {
+      throw ApiError.badRequest('کد عضویت زیرمجموعه الزامی است');
+    }
+
+    const subMemberDoc = await this.memberRepository.findSubMemberByCode(cleanCode);
+    if (!subMemberDoc) {
+      throw ApiError.notFound('زیرمجموعه‌ای با این کد عضویت در سامانه یافت نشد');
+    }
+
+    if (rawNationalCode !== undefined) {
+      const cleanNational = normalizeSubMemberNationalCode(rawNationalCode);
+      if (!cleanNational || subMemberDoc.nationalCode !== cleanNational) {
+        throw ApiError.notFound('کد عضویت زیرمجموعه با کد ملی وارد شده مطابقت ندارد');
+      }
+    }
+
+    const subObj = subMemberDoc.toObject() as Record<string, any>;
+    const parentMember = subObj.memberId;
+
+    if (!parentMember || typeof parentMember !== 'object') {
+      throw ApiError.notFound('اطلاعات عضو اصلی مرتبط با این زیرمجموعه یافت نشد');
+    }
+
+    const parsed = parseSubMemberCode(subMemberDoc.subMemberCode);
+
+    return {
+      subMember: {
+        _id: subObj._id,
+        type: subObj.type,
+        subMemberCode: subObj.subMemberCode,
+        firstName: subObj.firstName,
+        lastName: subObj.lastName,
+        fullName: subObj.fullName,
+        fatherName: subObj.fatherName,
+        nationalCode: subObj.nationalCode,
+        birthDate: subObj.birthDate,
+        profileImage: subObj.profileImage,
+        createdAt: subObj.createdAt,
+        updatedAt: subObj.updatedAt,
+      },
+      parentMember,
+      parsed,
+    };
   }
 }

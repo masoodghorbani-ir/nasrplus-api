@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { MemberController } from '../controllers/member.controller';
 import { MemberImportController } from '../controllers/member-import.controller';
 import { accessControl, publicRoute } from '../../../common/middlewares/access-control.middleware';
-import { excelUpload, memberPhotoUpload, memberCertificateUpload } from '../../../common/middlewares/upload.middleware';
+import { excelUpload, memberPhotoUpload, memberCertificateUpload, subMemberPhotoUpload } from '../../../common/middlewares/upload.middleware';
 
 const router = Router();
 const memberController = new MemberController();
@@ -34,10 +34,19 @@ router.post(
   memberImportController.confirm
 );
 
+// --- Dashboard Analytics Route ---
+router.get('/dashboard/stats', accessControl('private', 'members:read'), memberController.getDashboardStats);
+
 // --- Global Member Skills Routes (Expert Desk) ---
 router.get('/skills', accessControl('private', 'members:read'), memberController.getAllSkills);
 router.get('/skills/:id', accessControl('private', 'members:read'), memberController.getSkillByIdGlobal);
 router.patch('/skills/:id/verify', accessControl('private', 'members:update'), memberController.verifySkillGlobal);
+
+// --- Global Sub-Members Routes (Admin Directory & Code Lookup / Public Inquiry) ---
+router.get('/sub-members/inquiry', publicRoute(), memberController.publicInquireSubMember);
+router.get('/sub-members/lookup', accessControl('private', 'members:read'), memberController.lookupSubMemberByCode);
+router.get('/sub-members/lookup/:code', accessControl('private', 'members:read'), memberController.lookupSubMemberByCode);
+router.get('/sub-members', accessControl('private', 'members:read'), memberController.getAllSubMembers);
 
 // --- Core Member Routes ---
 router.get('/', accessControl('private', 'members:read'), memberController.getMembers);
@@ -81,11 +90,13 @@ router.get(
 router.post(
   '/:id/academic-qualifications',
   accessControl('private', 'members:update'),
+  memberCertificateUpload.single('certificate'),
   memberController.addMemberAcademicQualification
 );
 router.put(
   '/:id/academic-qualifications/:qualificationId',
   accessControl('private', 'members:update'),
+  memberCertificateUpload.single('certificate'),
   memberController.updateMemberAcademicQualification
 );
 router.delete(
@@ -142,6 +153,46 @@ router.patch(
   '/:id/skills/:skillId/verify',
   accessControl('private', 'members:update'),
   memberController.verifyMemberSkill
+);
+
+// --- Member Sub-Members Sub-routes (Admin & Member Portal Self-Access) ---
+router.get(
+  '/:id/sub-members',
+  accessControl('private', 'members:read'),
+  memberController.getMemberSubMembers
+);
+router.post(
+  '/:id/sub-members',
+  accessControl('private', 'members:update'),
+  subMemberPhotoUpload.single('photo'),
+  memberController.addMemberSubMember
+);
+router.get(
+  '/:id/sub-members/:subMemberId',
+  accessControl('private', 'members:read'),
+  memberController.getMemberSubMemberById
+);
+router.put(
+  '/:id/sub-members/:subMemberId',
+  accessControl('private', 'members:update'),
+  subMemberPhotoUpload.single('photo'),
+  memberController.updateMemberSubMember
+);
+router.delete(
+  '/:id/sub-members/:subMemberId',
+  accessControl('private', 'members:update'),
+  memberController.deleteMemberSubMember
+);
+router.post(
+  '/:id/sub-members/:subMemberId/photo',
+  accessControl('private', 'members:update'),
+  subMemberPhotoUpload.single('photo'),
+  memberController.uploadSubMemberPhoto
+);
+router.delete(
+  '/:id/sub-members/:subMemberId/photo',
+  accessControl('private', 'members:update'),
+  memberController.deleteSubMemberPhoto
 );
 
 export const memberRoutes = router;

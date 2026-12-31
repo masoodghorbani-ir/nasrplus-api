@@ -25,6 +25,7 @@ export interface IAcademicQualification extends Document {
   graduationYear?: number;                        // Year of graduation
   gpa?: number;                                   // Grade Point Average
   description?: string;                           // Additional notes / thesis
+  certificateFile?: string;                       // Uploaded certificate image or PDF path
   memberId?: Types.ObjectId | string;             // Associated member reference
   verificationStatus: QualificationVerificationStatus; // Verification status (PENDING, APPROVED, REJECTED)
   verifiedBy?: Types.ObjectId | IAdmin | string | null;// Admin who verified or rejected

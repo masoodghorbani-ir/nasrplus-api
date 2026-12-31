@@ -8,6 +8,7 @@ import { ICompanyInformation } from '../../company/interfaces/company-informatio
 import { IMemberAddress } from './member-address.interface';
 import { IMemberTelephone } from './member-telephone.interface';
 import { IMemberSkill } from './member-skill.interface';
+import { ISubMember } from './sub-member.interface';
 
 export type MemberStatus = 'PENDING' | 'ACTIVE' | 'SUSPENDED' | 'EXPIRED' | 'REJECTED';
 export type Gender = 'MALE' | 'FEMALE' | 'OTHER';
@@ -46,6 +47,7 @@ export interface IMember extends Document {
   telephones?: IMemberTelephone[];
   academicQualifications?: IAcademicQualification[];
   skills?: IMemberSkill[];
+  subMembers?: ISubMember[];
   readonly fullName: string;
 }
 

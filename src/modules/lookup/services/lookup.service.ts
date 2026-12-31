@@ -1,3 +1,5 @@
+import fs from 'fs';
+import path from 'path';
 import { Model, Document, Types, UpdateQuery } from 'mongoose';
 import {
   MembershipType,
@@ -376,9 +378,44 @@ export class LookupService {
   }
 
   async deleteAcademicQualification(id: string): Promise<IAcademicQualification> {
-    return this.deleteFromModel(AcademicQualification, id, 'Academic qualification', [
-      { model: Member, field: 'latestAcademicQualifications', label: 'members' },
-    ]);
+    const deleted = await AcademicQualification.findByIdAndDelete(id);
+    if (!deleted) {
+      throw ApiError.notFound(`Academic qualification with ID '${id}' was not found`);
+    }
+
+    // Delete uploaded certificate file from disk if present
+    if (deleted.certificateFile) {
+      const uploadsIdx = deleted.certificateFile.indexOf('/uploads/');
+      const relativePath =
+        uploadsIdx !== -1
+          ? deleted.certificateFile.slice(uploadsIdx + 1)
+          : deleted.certificateFile.startsWith('uploads/')
+          ? deleted.certificateFile
+          : null;
+      if (relativePath) {
+        const diskPath = path.join(process.cwd(), relativePath);
+        if (fs.existsSync(diskPath)) {
+          try {
+            fs.unlinkSync(diskPath);
+          } catch {
+            // Ignore file deletion error
+          }
+        }
+      }
+    }
+
+    // Reassign or clear latestAcademicQualifications on referencing members
+    const affectedMembers = await Member.find({ latestAcademicQualifications: id }).select('_id');
+    for (const m of affectedMembers) {
+      const nextLatest = await AcademicQualification.findOne({ memberId: m._id })
+        .sort({ createdAt: -1 })
+        .select('_id');
+      await Member.findByIdAndUpdate(m._id, {
+        latestAcademicQualifications: nextLatest ? nextLatest._id : null,
+      });
+    }
+
+    return deleted;
   }
 
   // --- Address Types ---

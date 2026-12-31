@@ -11,6 +11,16 @@ export class MemberController {
     this.memberService = new MemberService();
   }
 
+  // --- Dashboard Analytics Handler ---
+  getDashboardStats = async (_req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const stats = await this.memberService.getDashboardStats();
+      res.json(ApiResponse.success(stats, 'Dashboard statistics retrieved successfully'));
+    } catch (error) {
+      next(error);
+    }
+  };
+
   // --- Member Core Handlers ---
   getMembers = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
@@ -212,6 +222,7 @@ export class MemberController {
       const qualification = await this.memberService.addMemberAcademicQualification(
         memberId,
         req.body,
+        req.file,
         adminId
       );
       res.status(201).json(ApiResponse.created(qualification, 'Academic qualification added successfully'));
@@ -229,6 +240,7 @@ export class MemberController {
         memberId,
         qualificationId,
         req.body,
+        req.file,
         adminId
       );
       res.json(ApiResponse.success(qualification, 'Academic qualification updated successfully'));
@@ -482,6 +494,158 @@ export class MemberController {
 
       await this.memberService.setPassword(req.params.id as string, req.body?.newPassword);
       res.json(ApiResponse.success(null, 'رمز عبور عضو با موفقیت تغییر کرد'));
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  // --- Member Sub-Members Handlers ---
+  getMemberSubMembers = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const memberId = req.params.id as string;
+      const type = (req.query.type as string) || undefined;
+      const result = await this.memberService.getMemberSubMembers(memberId, type);
+      res.json(
+        ApiResponse.success(result.items, 'اعضای زیرمجموعه با موفقیت دریافت شدند', {
+          total: result.items.length,
+          allowedTypes: result.allowedTypes,
+          canAddEmployees: result.canAddEmployees,
+        } as any)
+      );
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  getMemberSubMemberById = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const memberId = req.params.id as string;
+      const subMemberId = req.params.subMemberId as string;
+      const item = await this.memberService.getMemberSubMemberById(memberId, subMemberId);
+      res.json(ApiResponse.success(item, 'اطلاعات عضو زیرمجموعه دریافت شد'));
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  addMemberSubMember = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const memberId = req.params.id as string;
+      const created = await this.memberService.addMemberSubMember(memberId, req.body, req.file);
+      res.status(201).json(ApiResponse.created(created, 'عضو زیرمجموعه با موفقیت ثبت شد'));
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  updateMemberSubMember = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const memberId = req.params.id as string;
+      const subMemberId = req.params.subMemberId as string;
+      const updated = await this.memberService.updateMemberSubMember(
+        memberId,
+        subMemberId,
+        req.body,
+        req.file
+      );
+      res.json(ApiResponse.success(updated, 'اطلاعات عضو زیرمجموعه با موفقیت ویرایش شد'));
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  deleteMemberSubMember = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const memberId = req.params.id as string;
+      const subMemberId = req.params.subMemberId as string;
+      const deleted = await this.memberService.deleteMemberSubMember(memberId, subMemberId);
+      res.json(ApiResponse.success(deleted, 'عضو زیرمجموعه با موفقیت حذف شد'));
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  uploadSubMemberPhoto = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const memberId = req.params.id as string;
+      const subMemberId = req.params.subMemberId as string;
+      if (!req.file) {
+        throw ApiError.badRequest('فایل تصویر الزامی است');
+      }
+      const updated = await this.memberService.uploadSubMemberPhoto(
+        memberId,
+        subMemberId,
+        req.file
+      );
+      res.json(ApiResponse.success(updated, 'تصویر پرسنلی زیرمجموعه با موفقیت بارگذاری شد'));
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  deleteSubMemberPhoto = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const memberId = req.params.id as string;
+      const subMemberId = req.params.subMemberId as string;
+      const updated = await this.memberService.deleteSubMemberPhoto(memberId, subMemberId);
+      res.json(ApiResponse.success(updated, 'تصویر پرسنلی زیرمجموعه حذف شد'));
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  getAllSubMembers = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const page = req.query.page ? parseInt(req.query.page as string, 10) : 1;
+      const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 20;
+      const search = (req.query.search as string) || undefined;
+      const type = (req.query.type as string) || undefined;
+      const memberId = (req.query.memberId as string) || undefined;
+
+      const result = await this.memberService.getAllSubMembers({
+        page,
+        limit,
+        search,
+        type,
+        memberId,
+      });
+
+      res.json(
+        ApiResponse.success(result.items, 'لیست اعضای زیرمجموعه دریافت شد', {
+          total: result.total,
+          page: result.page,
+          limit: result.limit,
+          totalPages: result.totalPages,
+        })
+      );
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  lookupSubMemberByCode = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const code = (req.query.code as string) || (req.params.code as string) || '';
+      const result = await this.memberService.lookupSubMemberByCode(code);
+      res.json(ApiResponse.success(result, 'اطلاعات زیرمجموعه و عضو اصلی شناسایی شد'));
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  publicInquireSubMember = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const code =
+        (req.query.subMemberCode as string) ||
+        (req.query.code as string) ||
+        (req.query.memberCode as string) ||
+        '';
+      const nationalCode = (req.query.nationalCode as string) || '';
+      if (!nationalCode.trim()) {
+        throw ApiError.badRequest('کد ملی برای استعلام الزامی است');
+      }
+      const result = await this.memberService.lookupSubMemberByCode(code, nationalCode);
+      res.json(ApiResponse.success(result, 'استعلام عضو زیرمجموعه با موفقیت انجام شد'));
     } catch (error) {
       next(error);
     }

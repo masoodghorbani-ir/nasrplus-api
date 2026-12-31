@@ -5,11 +5,14 @@ import { Member } from '../models/member.model';
 import { MemberAddress } from '../models/member-address.model';
 import { MemberTelephone } from '../models/member-telephone.model';
 import { MemberSkill } from '../models/member-skill.model';
+import { SubMember } from '../models/sub-member.model';
 import { AcademicQualification } from '../../lookup/models/academic-qualification.model';
 import { IMember } from '../interfaces/member.interface';
 import { IMemberAddress } from '../interfaces/member-address.interface';
 import { IMemberTelephone } from '../interfaces/member-telephone.interface';
 import { IMemberSkill, SkillVerificationStatus } from '../interfaces/member-skill.interface';
+import { ISubMember, SubMemberType } from '../interfaces/sub-member.interface';
+import { generateSubMemberCode } from '../utils/sub-member-code.util';
 import {
   IAcademicQualification,
   QualificationVerificationStatus,
@@ -63,6 +66,10 @@ export class MemberRepository {
           { path: 'verifiedBy', select: 'username fullName type' },
           { path: 'verificationLogs.changedBy', select: 'username fullName type' },
         ],
+      })
+      .populate({
+        path: 'subMembers',
+        options: { sort: { createdAt: -1 } },
       });
   }
 
@@ -99,6 +106,7 @@ export class MemberRepository {
       { model: MemberTelephone, field: 'membershipId', label: 'telephones' },
       { model: AcademicQualification, field: 'memberId', label: 'academic qualifications' },
       { model: MemberSkill, field: 'memberId', label: 'skills' },
+      { model: SubMember, field: 'memberId', label: 'sub-members' },
     ]);
 
     return await Member.findByIdAndDelete(id);
@@ -304,11 +312,47 @@ export class MemberRepository {
     ]);
   }
 
+  private removeUploadedFile(fileUrl?: string): void {
+    if (!fileUrl) return;
+    const uploadsIdx = fileUrl.indexOf('/uploads/');
+    const relativePath =
+      uploadsIdx !== -1
+        ? fileUrl.slice(uploadsIdx + 1)
+        : fileUrl.startsWith('uploads/')
+        ? fileUrl
+        : null;
+    if (!relativePath) return;
+
+    const diskPath = path.join(process.cwd(), relativePath);
+    if (fs.existsSync(diskPath)) {
+      try {
+        fs.unlinkSync(diskPath);
+      } catch {
+        // Ignore file deletion error
+      }
+    }
+  }
+
   async deleteQualification(qualificationId: string, memberId: string): Promise<IAcademicQualification | null> {
-    await assertNotReferenced(qualificationId, [
-      { model: Member, field: 'latestAcademicQualifications', label: 'members' },
-    ]);
-    return await AcademicQualification.findOneAndDelete({ _id: qualificationId, memberId });
+    const deleted = await AcademicQualification.findOneAndDelete({ _id: qualificationId, memberId });
+    if (!deleted) {
+      return null;
+    }
+
+    this.removeUploadedFile(deleted.certificateFile);
+
+    // Reassign or clear latestAcademicQualifications if it referenced the deleted item
+    const member = await Member.findById(memberId).select('latestAcademicQualifications');
+    if (member && String(member.latestAcademicQualifications) === String(qualificationId)) {
+      const nextLatest = await AcademicQualification.findOne({ memberId })
+        .sort({ createdAt: -1 })
+        .select('_id');
+      await Member.findByIdAndUpdate(memberId, {
+        latestAcademicQualifications: nextLatest ? nextLatest._id : null,
+      });
+    }
+
+    return deleted;
   }
 
   // --- Member Skill Operations ---
@@ -435,16 +479,7 @@ export class MemberRepository {
       return null;
     }
 
-    if (item.certificateFile && item.certificateFile.startsWith('/uploads/')) {
-      const diskPath = path.join(process.cwd(), item.certificateFile.replace(/^\//, ''));
-      if (fs.existsSync(diskPath)) {
-        try {
-          fs.unlinkSync(diskPath);
-        } catch {
-          // Ignore file deletion error
-        }
-      }
-    }
+    this.removeUploadedFile(item.certificateFile);
 
     return await MemberSkill.findOneAndDelete({ _id: skillId, memberId });
   }
@@ -473,5 +508,122 @@ export class MemberRepository {
       .populate('specializationId')
       .populate('verifiedBy', 'username fullName type')
       .populate('verificationLogs.changedBy', 'username fullName type');
+  }
+
+  // --- Member Sub-Member Operations ---
+  async findSubMembersByMemberId(
+    memberId: string,
+    type?: SubMemberType
+  ): Promise<ISubMember[]> {
+    const query: FilterQuery<ISubMember> = { memberId };
+    if (type) {
+      query.type = type;
+    }
+    return await SubMember.find(query).sort({ createdAt: -1 });
+  }
+
+  async findSubMemberById(
+    subMemberId: string,
+    memberId: string
+  ): Promise<ISubMember | null> {
+    return await SubMember.findOne({ _id: subMemberId, memberId });
+  }
+
+  async createSubMember(data: Partial<ISubMember>): Promise<ISubMember> {
+    return await SubMember.create(data);
+  }
+
+  async updateSubMember(
+    subMemberId: string,
+    memberId: string,
+    data: Partial<ISubMember>
+  ): Promise<ISubMember | null> {
+    return await SubMember.findOneAndUpdate(
+      { _id: subMemberId, memberId },
+      data,
+      { new: true, runValidators: true }
+    );
+  }
+
+  async deleteSubMember(
+    subMemberId: string,
+    memberId: string
+  ): Promise<ISubMember | null> {
+    const existing = await SubMember.findOne({ _id: subMemberId, memberId });
+    if (!existing) {
+      return null;
+    }
+    this.removeUploadedFile(existing.profileImage);
+    return await SubMember.findOneAndDelete({ _id: subMemberId, memberId });
+  }
+
+  async syncSubMemberCodesForParent(
+    memberId: string,
+    newParentMemberCode: string
+  ): Promise<void> {
+    const subMembers = await SubMember.find({ memberId });
+    if (subMembers.length === 0) return;
+
+    const bulkOps = subMembers.map((sub) => ({
+      updateOne: {
+        filter: { _id: sub._id },
+        update: {
+          $set: {
+            subMemberCode: generateSubMemberCode(newParentMemberCode, sub.nationalCode),
+          },
+        },
+      },
+    }));
+
+    await SubMember.bulkWrite(bulkOps);
+  }
+
+  async findAllSubMembers(
+    filter: FilterQuery<ISubMember> = {},
+    skip = 0,
+    limit = 20
+  ): Promise<ISubMember[]> {
+    return await SubMember.find(filter)
+      .populate({
+        path: 'memberId',
+        select:
+          'memberCode nationalCode firstName lastName status membershipTypeId natureOfMembership companyInformation profileImage expiryDate',
+        populate: [
+          { path: 'membershipTypeId', select: 'title code' },
+          { path: 'natureOfMembership', select: 'title key' },
+          { path: 'companyInformation', select: 'title' },
+        ],
+      })
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit);
+  }
+
+  async countSubMembers(filter: FilterQuery<ISubMember> = {}): Promise<number> {
+    return await SubMember.countDocuments(filter);
+  }
+
+  async findSubMemberByCode(subMemberCode: string): Promise<ISubMember | null> {
+    const escaped = subMemberCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return await SubMember.findOne({
+      subMemberCode: new RegExp(`^${escaped}$`, 'i'),
+    }).populate({
+      path: 'memberId',
+      populate: [
+        { path: 'membershipTypeId' },
+        { path: 'natureOfMembership' },
+        { path: 'specializationId' },
+        { path: 'rankId' },
+        { path: 'companyInformation' },
+        {
+          path: 'addresses',
+          populate: [
+            { path: 'addressType' },
+            { path: 'province' },
+            { path: 'city' },
+          ],
+        },
+      ],
+    });
   }
 }

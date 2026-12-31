@@ -173,6 +173,12 @@ memberSchema.virtual('skills', {
   foreignField: 'memberId',
 });
 
+memberSchema.virtual('subMembers', {
+  ref: 'SubMember',
+  localField: '_id',
+  foreignField: 'memberId',
+});
+
 // Full name computed virtual
 memberSchema.virtual('fullName').get(function (this: IMemberDocument) {
   if (this.firstName || this.lastName) {

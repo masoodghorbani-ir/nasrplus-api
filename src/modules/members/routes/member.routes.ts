@@ -1,12 +1,20 @@
 import { Router } from 'express';
 import { MemberController } from '../controllers/member.controller';
 import { MemberImportController } from '../controllers/member-import.controller';
+import { MemberPublicProfileController } from '../controllers/member-public-profile.controller';
 import { accessControl, publicRoute } from '../../../common/middlewares/access-control.middleware';
-import { excelUpload, memberPhotoUpload, memberCertificateUpload, subMemberPhotoUpload } from '../../../common/middlewares/upload.middleware';
+import {
+  excelUpload,
+  memberPhotoUpload,
+  memberCertificateUpload,
+  subMemberPhotoUpload,
+  memberPublicProfileMediaUpload,
+} from '../../../common/middlewares/upload.middleware';
 
 const router = Router();
 const memberController = new MemberController();
 const memberImportController = new MemberImportController();
+const memberPublicProfileController = new MemberPublicProfileController();
 
 // --- Member Portal Auth ---
 router.post('/portal/login', publicRoute(), memberController.portalLogin);
@@ -44,6 +52,38 @@ router.get('/dashboard/stats', accessControl('private', 'members:read'), memberC
 router.get('/skills', accessControl('private', 'members:read'), memberController.getAllSkills);
 router.get('/skills/:id', accessControl('private', 'members:read'), memberController.getSkillByIdGlobal);
 router.patch('/skills/:id/verify', accessControl('private', 'members:update'), memberController.verifySkillGlobal);
+
+// --- Public & Admin Global Member Public Profile Routes (Expert Desk) ---
+router.get(
+  '/public-profiles/view/:identifier',
+  publicRoute(),
+  memberPublicProfileController.getPublicProfileByIdentifier
+);
+router.get(
+  '/public-profiles',
+  accessControl('private', 'members:read'),
+  memberPublicProfileController.getAllPublicProfiles
+);
+router.get(
+  '/public-profiles/:id',
+  accessControl('private', 'members:read'),
+  memberPublicProfileController.getPublicProfileByIdGlobal
+);
+router.put(
+  '/public-profiles/:id',
+  accessControl('private', 'members:update'),
+  memberPublicProfileController.updatePublicProfileGlobal
+);
+router.patch(
+  '/public-profiles/:id/verify',
+  accessControl('private', 'members:update'),
+  memberPublicProfileController.verifyPublicProfileGlobal
+);
+router.delete(
+  '/public-profiles/:id',
+  accessControl('private', 'members:delete'),
+  memberPublicProfileController.deletePublicProfileGlobal
+);
 
 // --- Global Sub-Members Routes (Admin Directory & Code Lookup / Public Inquiry) ---
 router.get('/sub-members/inquiry', publicRoute(), memberController.publicInquireSubMember);
@@ -196,6 +236,50 @@ router.delete(
   '/:id/sub-members/:subMemberId/photo',
   accessControl('private', 'members:update'),
   memberController.deleteSubMemberPhoto
+);
+
+// --- Member Public Profile Sub-routes (Admin & Member Portal Self-Access) ---
+router.get(
+  '/:id/public-profile',
+  accessControl('private', 'members:read'),
+  memberPublicProfileController.getMemberPublicProfile
+);
+router.put(
+  '/:id/public-profile',
+  accessControl('private', 'members:update'),
+  memberPublicProfileController.upsertMemberPublicProfile
+);
+router.post(
+  '/:id/public-profile/banner',
+  accessControl('private', 'members:update'),
+  memberPublicProfileMediaUpload.single('file'),
+  memberPublicProfileController.uploadBanner
+);
+router.delete(
+  '/:id/public-profile/banner',
+  accessControl('private', 'members:update'),
+  memberPublicProfileController.deleteBanner
+);
+router.post(
+  '/:id/public-profile/logo',
+  accessControl('private', 'members:update'),
+  memberPublicProfileMediaUpload.single('file'),
+  memberPublicProfileController.uploadLogo
+);
+router.delete(
+  '/:id/public-profile/logo',
+  accessControl('private', 'members:update'),
+  memberPublicProfileController.deleteLogo
+);
+router.patch(
+  '/:id/public-profile/verify',
+  accessControl('private', 'members:update'),
+  memberPublicProfileController.verifyMemberPublicProfile
+);
+router.delete(
+  '/:id/public-profile',
+  accessControl('private', 'members:update'),
+  memberPublicProfileController.deleteMemberPublicProfile
 );
 
 export const memberRoutes = router;

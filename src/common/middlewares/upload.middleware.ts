@@ -8,6 +8,7 @@ const tempDir = path.join(process.cwd(), 'uploads', 'temp');
 const memberPhotosDir = path.join(process.cwd(), 'uploads', 'members', 'photos');
 const subMemberPhotosDir = path.join(process.cwd(), 'uploads', 'members', 'sub-members');
 const memberCertificatesDir = path.join(process.cwd(), 'uploads', 'members', 'certificates');
+const memberPublicProfilesDir = path.join(process.cwd(), 'uploads', 'members', 'public-profiles');
 
 // Ensure upload directories exist
 if (!fs.existsSync(tempDir)) {
@@ -21,6 +22,9 @@ if (!fs.existsSync(subMemberPhotosDir)) {
 }
 if (!fs.existsSync(memberCertificatesDir)) {
   fs.mkdirSync(memberCertificatesDir, { recursive: true });
+}
+if (!fs.existsSync(memberPublicProfilesDir)) {
+  fs.mkdirSync(memberPublicProfilesDir, { recursive: true });
 }
 
 // Multer disk storage for temporary Excel files
@@ -134,6 +138,38 @@ export const subMemberPhotoUpload = multer({
   storage: subMemberPhotoStorage,
   limits: {
     fileSize: 5 * 1024 * 1024, // 5MB max photo size
+  },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    const allowedExtensions = ['.jpg', '.jpeg', '.png', '.webp'];
+    const allowedMimeTypes = ['image/jpeg', 'image/png', 'image/webp'];
+
+    if (allowedExtensions.includes(ext) && allowedMimeTypes.includes(file.mimetype)) {
+      cb(null, true);
+    } else {
+      cb(ApiError.badRequest('فرمت تصویر نامعتبر است. فقط فرمت‌های JPEG، PNG و WebP مجاز هستند'));
+    }
+  },
+});
+
+// Multer disk storage for member public profile media (banner & logo)
+const publicProfileMediaStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => {
+    cb(null, memberPublicProfilesDir);
+  },
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    const memberId = (req.params?.id as string) || 'member';
+    const uniqueSuffix = `${Date.now()}-${randomUUID().slice(0, 8)}`;
+    cb(null, `public-profile-${memberId}-${uniqueSuffix}${ext}`);
+  },
+});
+
+// Member public profile media upload configuration (Images up to 5MB)
+export const memberPublicProfileMediaUpload = multer({
+  storage: publicProfileMediaStorage,
+  limits: {
+    fileSize: 5 * 1024 * 1024, // 5MB max image size
   },
   fileFilter: (_req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();

@@ -4,14 +4,14 @@ module.exports = {
     {
       name: "nasrplus-api",
       script: "./server.js",
-      interpreter: "node",
+      cwd: __dirname,
+      exec_mode: "fork",
       instances: 1,
       autorestart: true,
       watch: false,
       max_memory_restart: "1G",
       env: {
-        NODE_ENV: "production",
-        PORT: 5000
+        NODE_ENV: "production"
       }
     }
   ]

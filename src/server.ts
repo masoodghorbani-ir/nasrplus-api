@@ -15,8 +15,10 @@ const startServer = async (): Promise<void> => {
     // Execute initial seed for default lookup tables
     await seedDatabase();
 
-    // تعیین انعطاف‌پذیر پورت (پشتیبانی از پورت عددی و Pipeهای ویندوز/iisnode)
-    const port = process.env.PORT || envConfig.port || 3000;
+    // تعیین انعطاف‌پذیر پورت از فایل .env (با پشتیبانی از Pipeهای ویندوز/iisnode)
+    const isNamedPipe =
+      typeof process.env.PORT === 'string' && process.env.PORT.startsWith('\\\\.\\pipe\\');
+    const port = isNamedPipe ? process.env.PORT! : envConfig.port;
 
     const server = app.listen(port as any, () => {
       console.log(`🚀 NasrPlus API server is running on port ${port} in ${envConfig.nodeEnv} mode`);
